@@ -15,6 +15,9 @@
 #include <optional>
 #ifdef _WIN32
 #include "WindowsIpc.h"
+#ifndef SCBRIDGE_WINDOWS7
+#include "WindowsIdleAudio.h"
+#endif
 #else
 #include "MacEngineLaunch.h"
 #include <sys/mman.h>
@@ -633,6 +636,9 @@ public:
     }
     void prepareToPlay(double rate, int maximum) override {
         releaseResources();
+#if defined(_WIN32) && !defined(SCBRIDGE_WINDOWS7)
+        idleAudio.reset(rate);
+#endif
         if(factoryRequested.load()!=factoryAcknowledged.load()) factorySent.store(0);
         rhythmParts.store(scbridge::defaultRhythmParts);
         scbridge::StateFrame previousFrame;
@@ -783,6 +789,15 @@ public:
         }
         const bool offline = isNonRealtime();
         lastBlock.store(static_cast<int>(frames)); lastOffline.store(offline);
+        auto nextLatency = static_cast<uint32_t>(scbridge::effectiveLatency(requestedLatency.load(), static_cast<int>(frames)));
+#if defined(_WIN32) && !defined(SCBRIDGE_WINDOWS7)
+        const bool controlsChanged = idleControlsChanged.load() && idleControlsChanged.exchange(false);
+        const bool hasMidi = !midi.isEmpty();
+        if (!idleAudio.shouldRender(controlsChanged || hasMidi || offline || resetRequested.load() || nextLatency != activeLatency))
+            return; // Leave the silent pipeline in place for the next MIDI or control change.
+        for (const auto message : midi)
+            idleAudio.observeMidi(message.data, static_cast<unsigned>(message.numBytes));
+#endif
         uint32_t callbackMissing = 0;
         // Buffered host tracks may arrive in bursts even in realtime mode.
         // A missing quantum gets a bounded handoff wait, not silent corruption.
@@ -793,7 +808,6 @@ public:
             std::min(scbridge::maximumRealtimeWaitSeconds, frames / currentRate.load() * scbridge::realtimeWaitFraction);
         const auto deadline = callbackStart + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             std::chrono::duration<double>(waitBudget));
-        auto nextLatency = static_cast<uint32_t>(scbridge::effectiveLatency(requestedLatency.load(), static_cast<int>(frames)));
         if (timeline == 0) { activeLatency = nextLatency; actualLatency.store(nextLatency); }
         const bool changingLatency = nextLatency != activeLatency;
         auto event = midi.cbegin();
@@ -892,6 +906,9 @@ public:
             activeLatency = nextLatency; actualLatency.store(nextLatency); fadeRemaining = 64;
         }
         missingSamples.fetch_add(callbackMissing);
+#if defined(_WIN32) && !defined(SCBRIDGE_WINDOWS7)
+        idleAudio.rendered(frames, audio.getMagnitude(0, static_cast<int>(frames)), callbackMissing == 0);
+#endif
         midi.clear();
     }
     bool standaloneMapSelection(int map,std::array<scbridge::ControlMessage,32>& messages) const {
@@ -1035,6 +1052,9 @@ private:
         }
         reflecting=previous;
         if(!factoryRequested.commit(reserved)) return false;
+#if defined(_WIN32) && !defined(SCBRIDGE_WINDOWS7)
+        idleControlsChanged.store(true);
+#endif
         factorySelectionRejected.store(false);
         lastFactoryProgram.store(index);factoryDisplayDirty.store(true);
         return true;
@@ -1050,6 +1070,9 @@ private:
         auto previous=commands[index].load();
         while (!commands[index].compare_exchange_weak(previous,
             scbridge::packControl(scbridge::controlGeneration(previous)+1,value))) {}
+#if defined(_WIN32) && !defined(SCBRIDGE_WINDOWS7)
+        idleControlsChanged.store(true);
+#endif
     }
     void publishControls(bool includeAdvanced=false) {
         std::array<int32_t,scbridge::parameterCount> next{};
@@ -1351,6 +1374,10 @@ private:
     int fadeRemaining = 0;
     std::atomic<float>* values[scbridge::parameterCount]{};
     std::array<std::atomic<uint64_t>,scbridge::parameterCount> commands{},feedback{};
+#if defined(_WIN32) && !defined(SCBRIDGE_WINDOWS7)
+    scbridge::WindowsIdleAudio idleAudio;
+    std::atomic<bool> idleControlsChanged{true};
+#endif
     std::array<std::atomic<bool>,scbridge::parameterCount> advancedPersistent{};
     std::atomic<bool> feedbackAvailable{false},advancedReady{false};
     std::atomic<uint32_t> stateEpoch{1},feedbackEpoch{0};

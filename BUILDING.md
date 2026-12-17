@@ -17,6 +17,8 @@ ctest --test-dir build --output-on-failure
 The versioned source ZIP includes the SDK used for the release at
 `Dependencies/ASIO/ASIOSDK`. Point `ASIO_SDK_DIR` there when building from that
 archive. Its licence is included; no audio-interface driver is supplied.
+Set `JUCE_DIR` and `UNSHIELD_DIR` to the included `Dependencies/JUCE` and
+`Dependencies/Unshield` directories to build with the release's dependency sources.
 
 The `WindowsInstallerWorkingDirectory` test embeds a dummy wizard in the real
 installer launcher and starts it from a disposable installation directory. It
